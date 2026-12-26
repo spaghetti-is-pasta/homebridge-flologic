@@ -5,6 +5,13 @@
   "main": "index.js",
   "engines": { "node": ">=20" },
   "keywords": ["homebridge-plugin", "flologic", "water-valve"],
+  "author": "Mike Radford",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/spaghetti-is-pasta/homebridge-flologic.git"
+  },
+  "bugs": { "url": "https://github.com/spaghetti-is-pasta/homebridge-flologic/issues" },
+  "homepage": "https://github.com/spaghetti-is-pasta/homebridge-flologic#readme",
   "license": "MIT",
   "dependencies": { "ws": "^8.18.0" },
   "homebridgeSupported": true
