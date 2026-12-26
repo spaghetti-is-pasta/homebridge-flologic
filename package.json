@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Homebridge platform for FloLogic Connect valves",
   "main": "index.js",
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=20", "homebridge": ">=1.8.0" },
   "keywords": ["homebridge-plugin", "flologic", "water-valve"],
   "author": "Mike Radford",
   "repository": {
