@@ -156,7 +156,8 @@ class FloLogicPlatform {
     const name = this.connection.valve?.valveFriendlyName || this.connection.valve?.combinedName || 'FloLogic Water Valve';
     const accessoryId = this.api.hap.uuid.generate(`flologic:${this.connection.valve?.id || name}`);
     if (!this.accessory) this.accessory = new this.api.platformAccessory(name, accessoryId);
-    const service = this.accessory.addService(this.Service.Valve, name, 'flologic-valve');
+    const service = this.accessory.getService(this.Service.Valve)
+      || this.accessory.addService(this.Service.Valve, name, 'flologic-valve');
     service.getCharacteristic(this.Characteristic.Active).onGet(() => this.isOpen());
     service.getCharacteristic(this.Characteristic.Active).onSet(value => this.setActive(value));
     service.getCharacteristic(this.Characteristic.InUse).onGet(() => this.isOpen());
