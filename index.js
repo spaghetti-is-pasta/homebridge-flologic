@@ -151,7 +151,8 @@ class FloLogicPlatform {
     await this.connection.connect();
     const name = this.connection.valve?.valveFriendlyName || this.connection.valve?.combinedName || 'FloLogic Water Valve';
     const accessoryId = this.api.hap.uuid.generate(`flologic:${this.connection.valve?.id || name}`);
-    if (!this.accessory) this.accessory = new this.api.platformAccessory(name, accessoryId);
+    const isNewAccessory = !this.accessory;
+    if (isNewAccessory) this.accessory = new this.api.platformAccessory(name, accessoryId);
     this.accessory.displayName = name;
     const service = this.accessory.getService(this.Service.Valve)
       || this.accessory.addService(this.Service.Valve, name, 'flologic-valve');
@@ -170,7 +171,7 @@ class FloLogicPlatform {
     flow.getCharacteristic(this.Characteristic.ContactSensorState)
       .onGet(() => this.isFlowing() ? this.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED : this.Characteristic.ContactSensorState.CONTACT_DETECTED);
 
-    this.api.registerPlatformAccessories('homebridge-flologic', 'FloLogic', [this.accessory]);
+    if (isNewAccessory) this.api.registerPlatformAccessories('homebridge-flologic', 'FloLogic', [this.accessory]);
     const interval = Math.max(15, Number(this.config.pollInterval || 60)) * 1000;
     this.pollTimer = setInterval(() => this.connection.refresh().catch(error => this.log.warn(`FloLogic refresh failed: ${error.message}`)), interval);
   }
