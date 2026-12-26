@@ -158,7 +158,7 @@ class FloLogicPlatform {
       || this.accessory.addService(this.Service.Valve, name, 'flologic-valve');
     service.getCharacteristic(this.Characteristic.Active).onGet(() => this.isOpen());
     service.getCharacteristic(this.Characteristic.Active).onSet(value => this.setActive(value));
-    service.getCharacteristic(this.Characteristic.InUse).onGet(() => this.isOpen());
+    service.getCharacteristic(this.Characteristic.InUse).onGet(() => this.isFlowing());
     service.getCharacteristic(this.Characteristic.ValveType).updateValue(this.Characteristic.ValveType.GENERIC_VALVE);
 
     const temperature = this.accessory.getService(this.Service.TemperatureSensor)
@@ -201,7 +201,7 @@ class FloLogicPlatform {
     if (!service) return;
     const active = valve.mode === MODES.shutoff ? 0 : 1;
     service.updateCharacteristic(this.Characteristic.Active, active);
-    service.updateCharacteristic(this.Characteristic.InUse, active);
+    service.updateCharacteristic(this.Characteristic.InUse, this.isFlowing());
 
     const temperature = this.accessory.getService(this.Service.TemperatureSensor);
     const currentTemperature = Number(valve.temperature);
