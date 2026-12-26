@@ -1,0 +1,15 @@
+{
+  "pluginAlias": "FloLogic",
+  "pluginType": "platform",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "email": { "type": "string", "title": "FloLogic email", "required": true },
+      "password": { "type": "string", "title": "FloLogic password", "required": true, "minLength": 1 },
+      "hubUrl": { "type": "string", "default": "https://hub-cloudapps-prod.azurewebsites.net" },
+      "deviceName": { "type": "string", "default": "Homebridge" },
+      "pollInterval": { "type": "integer", "default": 60, "minimum": 15 }
+    },
+    "required": ["email", "password"]
+  }
+}

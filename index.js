@@ -1,0 +1,183 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const WebSocket = require('ws');
+
+const RECORD_SEPARATOR = '\x1e';
+const MODES = { home: 1, away: 2, bypass: 4, shutoff: 8, disabled: 16 };
+
+class FloLogicConnection {
+  constructor(log, config) {
+    this.log = log;
+    this.hub = (config.hubUrl || 'https://hub-cloudapps-prod.azurewebsites.net').replace(/\/$/, '');
+    this.email = config.email;
+    this.password = config.password;
+    this.deviceName = config.deviceName || 'Homebridge';
+    this.deviceCode = config.deviceCode || `HB-${crypto.randomUUID()}`;
+    this.deviceToken = config.deviceToken || crypto.randomBytes(24).toString('base64url');
+    this.relogToken = '';
+    this.ws = null;
+    this.user = null;
+    this.valve = null;
+    this.waiters = new Map();
+    this.onValve = null;
+  }
+
+  async connect() {
+    const headers = this.headers();
+    const response = await fetch(`${this.hub}/signalr/negotiate?negotiateVersion=1`, { method: 'POST', headers });
+    if (!response.ok) throw new Error(`FloLogic negotiate failed: HTTP ${response.status}`);
+    const negotiated = await response.json();
+    const token = negotiated.connectionToken || negotiated.connectionId;
+    if (!token) throw new Error('FloLogic negotiate returned no connection token');
+    const wsUrl = `${this.hub.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:')}/signalr?id=${encodeURIComponent(token)}`;
+    await new Promise((resolve, reject) => {
+      this.ws = new WebSocket(wsUrl, { headers: this.headers() });
+      this.ws.once('open', resolve);
+      this.ws.once('error', reject);
+      this.ws.on('message', data => this.handleMessage(data.toString()));
+      this.ws.on('close', () => this.rejectAll(new Error('FloLogic SignalR connection closed')));
+    });
+    this.ws.send(JSON.stringify({ protocol: 'json', version: 1 }) + RECORD_SEPARATOR);
+    const loggedIn = this.waitFor('LoggedIn');
+    const valveSent = this.waitFor('ValveSent');
+    this.invoke('Login', this.email, this.password, this.deviceName, null);
+    const loginArgs = await withTimeout(loggedIn, 30000, 'FloLogic login timed out');
+    if (!loginArgs[0] || typeof loginArgs[0] !== 'object') throw new Error('FloLogic returned an invalid login response');
+    this.user = loginArgs[0];
+    this.relogToken = this.user.relogToken || this.relogToken;
+    try {
+      const valveArgs = await withTimeout(valveSent, 5000, 'no direct valve response');
+      if (valveArgs[0] && typeof valveArgs[0] === 'object') this.updateValve(valveArgs[0]);
+    } catch {
+      await this.refresh();
+    }
+    return this.valve;
+  }
+
+  headers() {
+    return {
+      userDeviceCode: this.deviceCode,
+      userDeviceToken: this.deviceToken,
+      relogToken: this.relogToken,
+      OsPlatform: 'iOS',
+      AppVer: 'homebridge-flologic',
+      DeviceName: this.deviceName,
+      Accept: '*/*',
+    };
+  }
+
+  invoke(target, ...arguments_) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) throw new Error('FloLogic connection is not open');
+    this.ws.send(JSON.stringify({ type: 1, target, arguments: arguments_ }) + RECORD_SEPARATOR);
+  }
+
+  waitFor(target) {
+    return new Promise((resolve, reject) => {
+      const list = this.waiters.get(target) || [];
+      list.push({ resolve, reject });
+      this.waiters.set(target, list);
+    });
+  }
+
+  handleMessage(text) {
+    for (const raw of text.split(RECORD_SEPARATOR)) {
+      if (!raw) continue;
+      let frame;
+      try { frame = JSON.parse(raw); } catch { continue; }
+      if (frame.type !== 1) continue;
+      const args = frame.arguments || [];
+      if (frame.target === 'LoggedIn' && args[0]?.relogToken) this.relogToken = args[0].relogToken;
+      if (frame.target === 'ValveSent' && args[0]) this.updateValve(args[0]);
+      if (frame.target === 'ValveArraySent' && Array.isArray(args[0])) {
+        const valve = args[0].find(item => item.isZConnect === true) || args[0].find(item => item.isAnyConnect === true && item.isZGateway !== true) || args[0][0];
+        if (valve) this.updateValve(valve);
+      }
+      const list = this.waiters.get(frame.target);
+      if (list?.length) list.shift().resolve(args);
+    }
+  }
+
+  updateValve(valve) {
+    this.valve = valve;
+    if (this.onValve) this.onValve(valve);
+  }
+
+  async refresh() {
+    const waiter = this.waitFor('ValveArraySent');
+    this.invoke('RefreshValveArray', this.user);
+    await withTimeout(waiter, 30000, 'FloLogic refresh timed out');
+    return this.valve;
+  }
+
+  async setMode(mode) {
+    const command = { active: true, created: new Date().toISOString(), userId: this.user.id, valveId: this.valve.id, mode: MODES[mode] };
+    const waiter = this.waitFor('StateChangeResult');
+    this.invoke('RequestStateChange', this.user, this.valve, command);
+    await withTimeout(waiter, 45000, 'FloLogic state change timed out');
+    await this.refresh();
+  }
+
+  rejectAll(error) {
+    for (const list of this.waiters.values()) for (const waiter of list) waiter.reject(error);
+    this.waiters.clear();
+  }
+
+  close() { if (this.ws) this.ws.close(); }
+}
+
+function withTimeout(promise, ms, message) {
+  return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(message)), ms))]);
+}
+
+class FloLogicPlatform {
+  constructor(log, config, api) {
+    this.log = log;
+    this.config = config;
+    this.api = api;
+    this.Service = api.hap.Service;
+    this.Characteristic = api.hap.Characteristic;
+    this.connection = null;
+    this.accessory = null;
+    this.pollTimer = null;
+    api.on('didFinishLaunching', () => this.start().catch(error => this.log.error(`FloLogic startup failed: ${error.message}`)));
+    api.on('shutdown', () => this.stop());
+  }
+
+  async start() {
+    this.connection = new FloLogicConnection(this.log, this.config);
+    this.connection.onValve = valve => this.updateHomeKit(valve);
+    await this.connection.connect();
+    const name = this.connection.valve?.valveFriendlyName || this.connection.valve?.combinedName || 'FloLogic Water Valve';
+    this.accessory = new this.api.platformAccessory(name, this.connection.valve?.id || 'flologic-valve');
+    const service = this.accessory.addService(this.Service.Valve, name, 'flologic-valve');
+    service.getCharacteristic(this.Characteristic.Active).onGet(() => this.isOpen());
+    service.getCharacteristic(this.Characteristic.Active).onSet(value => this.setActive(value));
+    service.getCharacteristic(this.Characteristic.InUse).onGet(() => this.isOpen());
+    service.getCharacteristic(this.Characteristic.ValveType).updateValue(this.Characteristic.ValveType.GENERIC_VALVE);
+    this.api.registerPlatformAccessories('homebridge-flologic', 'FloLogic', [this.accessory]);
+    const interval = Math.max(15, Number(this.config.pollInterval || 60)) * 1000;
+    this.pollTimer = setInterval(() => this.connection.refresh().catch(error => this.log.warn(`FloLogic refresh failed: ${error.message}`)), interval);
+  }
+
+  isOpen() { return this.connection?.valve?.mode !== MODES.shutoff ? 1 : 0; }
+
+  async setActive(value) {
+    const mode = Number(value) ? 'home' : 'shutoff';
+    await this.connection.setMode(mode);
+    this.updateHomeKit(this.connection.valve);
+  }
+
+  updateHomeKit(valve) {
+    if (!this.accessory || !valve) return;
+    const service = this.accessory.getService(this.Service.Valve);
+    if (!service) return;
+    const active = valve.mode === MODES.shutoff ? 0 : 1;
+    service.updateCharacteristic(this.Characteristic.Active, active);
+    service.updateCharacteristic(this.Characteristic.InUse, active);
+  }
+
+  stop() { if (this.pollTimer) clearInterval(this.pollTimer); if (this.connection) this.connection.close(); }
+}
+
+module.exports = api => api.registerPlatform('homebridge-flologic', 'FloLogic', FloLogicPlatform);

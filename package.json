@@ -1,0 +1,11 @@
+{
+  "name": "homebridge-flologic",
+  "version": "0.1.0",
+  "description": "Homebridge platform for FloLogic Connect valves",
+  "main": "index.js",
+  "engines": { "node": ">=20" },
+  "keywords": ["homebridge-plugin", "flologic", "water-valve"],
+  "license": "MIT",
+  "dependencies": { "ws": "^8.18.0" },
+  "homebridgeSupported": true
+}
