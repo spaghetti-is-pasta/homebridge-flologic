@@ -200,10 +200,17 @@ class FloLogicPlatform {
     return (value - 32) * 5 / 9;
   }
 
-  async setActive(value) {
+  setActive(value) {
     const mode = Number(value) ? 'home' : 'shutoff';
-    await this.connection.setMode(mode);
-    this.updateHomeKit(this.connection.valve);
+    const requested = Number(value) ? 1 : 0;
+    const service = this.accessory?.getService(this.Service.Valve);
+    if (service) service.updateCharacteristic(this.Characteristic.Active, requested);
+    this.connection.setMode(mode)
+      .then(() => this.updateHomeKit(this.connection.valve))
+      .catch(error => {
+        this.log.warn(`FloLogic background state change failed: ${error.message}`);
+        this.connection.refresh().then(() => this.updateHomeKit(this.connection.valve)).catch(() => {});
+      });
   }
 
   updateHomeKit(valve) {
