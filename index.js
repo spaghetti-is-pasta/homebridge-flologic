@@ -5,6 +5,7 @@ const WebSocket = require('ws');
 
 const RECORD_SEPARATOR = '\x1e';
 const MODES = { home: 1, away: 2, bypass: 4, shutoff: 8, disabled: 16 };
+const WATER_OFF_FLAGS = [8, 32, 64, 32768, 1048576, 16777216, 33554432, 67108864];
 
 class FloLogicConnection {
   constructor(log, config) {
@@ -110,7 +111,12 @@ class FloLogicConnection {
     const command = { active: true, created: new Date().toISOString(), userId: this.user.id, valveId: this.valve.id, mode: MODES[mode] };
     const waiter = this.waitFor('StateChangeResult');
     this.invoke('RequestStateChange', this.user, this.valve, command);
-    await withTimeout(waiter, 45000, 'FloLogic state change timed out');
+    try {
+      await withTimeout(waiter, 10000, 'FloLogic state change acknowledgment timed out');
+    } catch (error) {
+      this.log.warn(`FloLogic did not acknowledge the state change directly: ${error.message}`);
+    }
+    await new Promise(resolve => setTimeout(resolve, 1500));
     await this.refresh();
   }
 
@@ -176,7 +182,12 @@ class FloLogicPlatform {
     this.pollTimer = setInterval(() => this.connection.refresh().catch(error => this.log.warn(`FloLogic refresh failed: ${error.message}`)), interval);
   }
 
-  isOpen() { return this.connection?.valve?.mode !== MODES.shutoff ? 1 : 0; }
+  isValveOpen(valve) {
+    const mode = Number(valve?.mode);
+    return Number.isFinite(mode) && !WATER_OFF_FLAGS.some(flag => (mode & flag) !== 0);
+  }
+
+  isOpen() { return this.isValveOpen(this.connection?.valve) ? 1 : 0; }
 
   isFlowing() {
     const valve = this.connection?.valve;
@@ -199,7 +210,7 @@ class FloLogicPlatform {
     if (!this.accessory || !valve) return;
     const service = this.accessory.getService(this.Service.Valve);
     if (!service) return;
-    const active = valve.mode === MODES.shutoff ? 0 : 1;
+    const active = this.isValveOpen(valve) ? 1 : 0;
     service.updateCharacteristic(this.Characteristic.Active, active);
     service.updateCharacteristic(this.Characteristic.InUse, this.isFlowing());
 
