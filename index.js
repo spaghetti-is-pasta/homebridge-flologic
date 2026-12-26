@@ -186,7 +186,7 @@ class FloLogicPlatform {
   currentTemperature() {
     const value = Number(this.connection?.valve?.temperature);
     if (!Number.isFinite(value)) throw new Error('FloLogic temperature is unavailable');
-    return value;
+    return (value - 32) * 5 / 9;
   }
 
   async setActive(value) {
@@ -206,7 +206,7 @@ class FloLogicPlatform {
     const temperature = this.accessory.getService(this.Service.TemperatureSensor);
     const currentTemperature = Number(valve.temperature);
     if (temperature && Number.isFinite(currentTemperature)) {
-      temperature.updateCharacteristic(this.Characteristic.CurrentTemperature, currentTemperature);
+      temperature.updateCharacteristic(this.Characteristic.CurrentTemperature, (currentTemperature - 32) * 5 / 9);
     }
     const flow = this.accessory.getService(this.Service.ContactSensor);
     if (flow) {
