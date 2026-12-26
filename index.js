@@ -144,13 +144,18 @@ class FloLogicPlatform {
     api.on('shutdown', () => this.stop());
   }
 
+  configureAccessory(accessory) {
+    this.accessory = accessory;
+    this.log.info(`Restored FloLogic accessory: ${accessory.displayName}`);
+  }
+
   async start() {
     this.connection = new FloLogicConnection(this.log, this.config);
     this.connection.onValve = valve => this.updateHomeKit(valve);
     await this.connection.connect();
     const name = this.connection.valve?.valveFriendlyName || this.connection.valve?.combinedName || 'FloLogic Water Valve';
     const accessoryId = this.api.hap.uuid.generate(`flologic:${this.connection.valve?.id || name}`);
-    this.accessory = new this.api.platformAccessory(name, accessoryId);
+    if (!this.accessory) this.accessory = new this.api.platformAccessory(name, accessoryId);
     const service = this.accessory.addService(this.Service.Valve, name, 'flologic-valve');
     service.getCharacteristic(this.Characteristic.Active).onGet(() => this.isOpen());
     service.getCharacteristic(this.Characteristic.Active).onSet(value => this.setActive(value));
