@@ -40,18 +40,14 @@ class FloLogicConnection {
     });
     this.ws.send(JSON.stringify({ protocol: 'json', version: 1 }) + RECORD_SEPARATOR);
     const loggedIn = this.waitFor('LoggedIn');
-    const valveSent = this.waitFor('ValveSent');
     this.invoke('Login', this.email, this.password, this.deviceName, null);
     const loginArgs = await withTimeout(loggedIn, 30000, 'FloLogic login timed out');
     if (!loginArgs[0] || typeof loginArgs[0] !== 'object') throw new Error('FloLogic returned an invalid login response');
     this.user = loginArgs[0];
     this.relogToken = this.user.relogToken || this.relogToken;
-    try {
-      const valveArgs = await withTimeout(valveSent, 5000, 'no direct valve response');
-      if (valveArgs[0] && typeof valveArgs[0] === 'object') this.updateValve(valveArgs[0]);
-    } catch {
-      await this.refresh();
-    }
+    // The service does not consistently emit ValveSent after Login. Requesting
+    // the valve array explicitly is reliable across app and cloud versions.
+    await this.refresh();
     return this.valve;
   }
 
@@ -156,18 +152,41 @@ class FloLogicPlatform {
     const name = this.connection.valve?.valveFriendlyName || this.connection.valve?.combinedName || 'FloLogic Water Valve';
     const accessoryId = this.api.hap.uuid.generate(`flologic:${this.connection.valve?.id || name}`);
     if (!this.accessory) this.accessory = new this.api.platformAccessory(name, accessoryId);
+    this.accessory.displayName = name;
     const service = this.accessory.getService(this.Service.Valve)
       || this.accessory.addService(this.Service.Valve, name, 'flologic-valve');
     service.getCharacteristic(this.Characteristic.Active).onGet(() => this.isOpen());
     service.getCharacteristic(this.Characteristic.Active).onSet(value => this.setActive(value));
     service.getCharacteristic(this.Characteristic.InUse).onGet(() => this.isOpen());
     service.getCharacteristic(this.Characteristic.ValveType).updateValue(this.Characteristic.ValveType.GENERIC_VALVE);
+
+    const temperature = this.accessory.getService(this.Service.TemperatureSensor)
+      || this.accessory.addService(this.Service.TemperatureSensor, `${name} Temperature`, 'flologic-temperature');
+    temperature.getCharacteristic(this.Characteristic.CurrentTemperature)
+      .onGet(() => this.currentTemperature());
+
+    const flow = this.accessory.getService(this.Service.ContactSensor)
+      || this.accessory.addService(this.Service.ContactSensor, `${name} Water Flow`, 'flologic-flow');
+    flow.getCharacteristic(this.Characteristic.ContactSensorState)
+      .onGet(() => this.isFlowing() ? this.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED : this.Characteristic.ContactSensorState.CONTACT_DETECTED);
+
     this.api.registerPlatformAccessories('homebridge-flologic', 'FloLogic', [this.accessory]);
     const interval = Math.max(15, Number(this.config.pollInterval || 60)) * 1000;
     this.pollTimer = setInterval(() => this.connection.refresh().catch(error => this.log.warn(`FloLogic refresh failed: ${error.message}`)), interval);
   }
 
   isOpen() { return this.connection?.valve?.mode !== MODES.shutoff ? 1 : 0; }
+
+  isFlowing() {
+    const valve = this.connection?.valve;
+    return Boolean(valve?.online) && ![undefined, null, 1, 8].includes(Number(valve?.flowState));
+  }
+
+  currentTemperature() {
+    const value = Number(this.connection?.valve?.temperature);
+    if (!Number.isFinite(value)) throw new Error('FloLogic temperature is unavailable');
+    return value;
+  }
 
   async setActive(value) {
     const mode = Number(value) ? 'home' : 'shutoff';
@@ -182,6 +201,17 @@ class FloLogicPlatform {
     const active = valve.mode === MODES.shutoff ? 0 : 1;
     service.updateCharacteristic(this.Characteristic.Active, active);
     service.updateCharacteristic(this.Characteristic.InUse, active);
+
+    const temperature = this.accessory.getService(this.Service.TemperatureSensor);
+    const currentTemperature = Number(valve.temperature);
+    if (temperature && Number.isFinite(currentTemperature)) {
+      temperature.updateCharacteristic(this.Characteristic.CurrentTemperature, currentTemperature);
+    }
+    const flow = this.accessory.getService(this.Service.ContactSensor);
+    if (flow) {
+      flow.updateCharacteristic(this.Characteristic.ContactSensorState,
+        this.isFlowing() ? this.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED : this.Characteristic.ContactSensorState.CONTACT_DETECTED);
+    }
   }
 
   stop() { if (this.pollTimer) clearInterval(this.pollTimer); if (this.connection) this.connection.close(); }
