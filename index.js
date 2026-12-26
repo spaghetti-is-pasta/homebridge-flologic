@@ -191,7 +191,8 @@ class FloLogicPlatform {
 
   isFlowing() {
     const valve = this.connection?.valve;
-    return Boolean(valve?.online) && ![undefined, null, 1, 8].includes(Number(valve?.flowState));
+    const flowState = Number(valve?.flowState);
+    return Boolean(valve?.online) && [2, 4].includes(flowState);
   }
 
   currentTemperature() {
