@@ -1,6 +1,6 @@
 {
   "name": "homebridge-flologic",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Homebridge platform for FloLogic Connect valves",
   "main": "index.js",
   "files": [
@@ -12,7 +12,7 @@
     "icon.png"
   ],
   "engines": { "node": ">=20", "homebridge": ">=1.8.0" },
-  "keywords": ["homebridge-plugin", "flologic", "water-valve"],
+  "keywords": ["homebridge-plugin", "supports-hap", "flologic", "water-valve"],
   "author": "Mike Radford",
   "repository": {
     "type": "git",
