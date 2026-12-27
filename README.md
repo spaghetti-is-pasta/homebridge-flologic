@@ -2,15 +2,25 @@
 
 Homebridge platform plugin for FloLogic Connect water valves.
 
-The plugin uses FloLogic's cloud SignalR service and exposes the valve as a HomeKit Valve service. Home mode maps to open, and Shutoff mode maps to closed. Status is refreshed periodically and unsolicited valve updates are applied when the cloud session pushes them.
+## What it exposes
+
+- **Ridge Water** — a HomeKit Valve. `On` opens the valve (FloLogic Home mode); `Off` closes it (Shutoff mode).
+- **Temperature** — the valve’s water temperature, reported in °F.
+- **Water Flow** — a contact sensor that opens only when FloLogic reports active flow.
+- **Leak Alert** — a leak sensor for FloLogic leak conditions.
+- **Battery** — valve battery level and low-battery status, when reported by the device.
+
+The valve’s HomeKit `In Use` indicator follows actual water flow. An open but idle valve may appear as “Starting…” in Apple Home; the Water Flow sensor is the authoritative flow indicator.
+
+The plugin polls FloLogic periodically, applies pushed updates, and reconnects automatically after a cloud connection loss.
 
 ## Install
 
-Install the plugin from the Homebridge web UI or from a local checkout.
-
-Add a FloLogic platform and enter the FloLogic account email and password in Homebridge. Credentials belong in Homebridge's local configuration and must not be committed to Git.
+Install `homebridge-flologic` from the Homebridge web UI, then add a **FloLogic** platform with your FloLogic account email and password. Credentials stay in Homebridge's local configuration and must not be committed to Git.
 
 The default cloud hub is `https://hub-cloudapps-prod.azurewebsites.net`.
+
+The Water Flow and Leak Alert sensors can be used in HomeKit automations and notifications.
 
 ## Development
 
