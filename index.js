@@ -150,15 +150,11 @@ class FloLogicPlatform {
     this.api = api;
     this.Service = api.hap.Service;
     this.Characteristic = api.hap.Characteristic;
-    this.CurrentFlowCharacteristic = customCharacteristic(this.Characteristic, 'Current Flow', 'E4C4B9A0-20C6-4B25-9D20-9C3AC8E315A1', this.Characteristic.Formats.FLOAT, 'oz/min');
-    this.ModeCharacteristic = customCharacteristic(this.Characteristic, 'FloLogic Mode', 'E4C4B9A1-20C6-4B25-9D20-9C3AC8E315A1', this.Characteristic.Formats.STRING, undefined);
     this.connection = null;
     this.accessory = null;
     this.pollTimer = null;
     this.reconnectTimer = null;
     this.reconnectDelay = 1000;
-    this.flowCharacteristic = null;
-    this.modeCharacteristic = null;
     api.on('didFinishLaunching', () => this.start().catch(error => this.log.error(`FloLogic startup failed: ${error.message}`)));
     api.on('shutdown', () => this.stop());
   }
@@ -181,12 +177,6 @@ class FloLogicPlatform {
     service.getCharacteristic(this.Characteristic.Active).onSet(value => this.setActive(value));
     service.getCharacteristic(this.Characteristic.InUse).onGet(() => this.isFlowing());
     service.getCharacteristic(this.Characteristic.ValveType).updateValue(this.Characteristic.ValveType.GENERIC_VALVE);
-    this.flowCharacteristic = service.characteristics.find(characteristic => characteristic.UUID === this.CurrentFlowCharacteristic.UUID)
-      || service.addCharacteristic(this.CurrentFlowCharacteristic);
-    this.modeCharacteristic = service.characteristics.find(characteristic => characteristic.UUID === this.ModeCharacteristic.UUID)
-      || service.addCharacteristic(this.ModeCharacteristic);
-    this.flowCharacteristic.onGet(() => this.currentFlow());
-    this.modeCharacteristic.onGet(() => this.modeName());
 
     const temperature = this.accessory.getService(this.Service.TemperatureSensor)
       || this.accessory.addService(this.Service.TemperatureSensor, `${name} Temperature`, 'flologic-temperature');
@@ -340,8 +330,6 @@ class FloLogicPlatform {
         this.isFlowing() ? this.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED : this.Characteristic.ContactSensorState.CONTACT_DETECTED);
     }
     const currentFlow = Number(valve.currentFlow);
-    if (this.flowCharacteristic && Number.isFinite(currentFlow)) this.flowCharacteristic.updateValue(currentFlow);
-    if (this.modeCharacteristic) this.modeCharacteristic.updateValue(this.modeName());
     const leak = this.accessory.getService(this.Service.LeakSensor);
     if (leak) leak.updateCharacteristic(this.Characteristic.LeakDetected,
       this.hasLeakAlert() ? this.Characteristic.LeakDetected.LEAK_DETECTED : this.Characteristic.LeakDetected.LEAK_NOT_DETECTED);
