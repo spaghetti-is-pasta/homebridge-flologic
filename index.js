@@ -6,6 +6,17 @@ const WebSocket = require('ws');
 const RECORD_SEPARATOR = '\x1e';
 const MODES = { home: 1, away: 2, bypass: 4, shutoff: 8, disabled: 16 };
 const WATER_OFF_FLAGS = [8, 32, 64, 32768, 1048576, 16777216, 33554432, 67108864];
+const LEAK_FLAGS = [64, 32768];
+
+function customCharacteristic(Characteristic, name, uuid, format, unit) {
+  return class FloLogicCharacteristic extends Characteristic {
+    constructor() {
+      super(name, uuid);
+      this.setProps({ format, unit, perms: [Characteristic.Perms.READ, Characteristic.Perms.NOTIFY] });
+      this.value = this.getDefaultValue();
+    }
+  };
+}
 
 class FloLogicConnection {
   constructor(log, config) {
@@ -139,6 +150,8 @@ class FloLogicPlatform {
     this.api = api;
     this.Service = api.hap.Service;
     this.Characteristic = api.hap.Characteristic;
+    this.CurrentFlowCharacteristic = customCharacteristic(this.Characteristic, 'Current Flow', 'E4C4B9A0-20C6-4B25-9D20-9C3AC8E315A1', this.Characteristic.Formats.FLOAT, 'oz/min');
+    this.ModeCharacteristic = customCharacteristic(this.Characteristic, 'FloLogic Mode', 'E4C4B9A1-20C6-4B25-9D20-9C3AC8E315A1', this.Characteristic.Formats.STRING, undefined);
     this.connection = null;
     this.accessory = null;
     this.pollTimer = null;
@@ -166,6 +179,8 @@ class FloLogicPlatform {
     service.getCharacteristic(this.Characteristic.Active).onSet(value => this.setActive(value));
     service.getCharacteristic(this.Characteristic.InUse).onGet(() => this.isFlowing());
     service.getCharacteristic(this.Characteristic.ValveType).updateValue(this.Characteristic.ValveType.GENERIC_VALVE);
+    service.getCharacteristic(this.CurrentFlowCharacteristic).onGet(() => this.currentFlow());
+    service.getCharacteristic(this.ModeCharacteristic).onGet(() => this.modeName());
 
     const temperature = this.accessory.getService(this.Service.TemperatureSensor)
       || this.accessory.addService(this.Service.TemperatureSensor, `${name} Temperature`, 'flologic-temperature');
@@ -176,6 +191,17 @@ class FloLogicPlatform {
       || this.accessory.addService(this.Service.ContactSensor, `${name} Water Flow`, 'flologic-flow');
     flow.getCharacteristic(this.Characteristic.ContactSensorState)
       .onGet(() => this.isFlowing() ? this.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED : this.Characteristic.ContactSensorState.CONTACT_DETECTED);
+
+    const leak = this.accessory.getService(this.Service.LeakSensor)
+      || this.accessory.addService(this.Service.LeakSensor, `${name} Leak Alert`, 'flologic-leak');
+    leak.getCharacteristic(this.Characteristic.LeakDetected)
+      .onGet(() => this.hasLeakAlert() ? this.Characteristic.LeakDetected.LEAK_DETECTED : this.Characteristic.LeakDetected.LEAK_NOT_DETECTED);
+
+    const battery = this.accessory.getService(this.Service.BatteryService)
+      || this.accessory.addService(this.Service.BatteryService, `${name} Battery`, 'flologic-battery');
+    battery.getCharacteristic(this.Characteristic.BatteryLevel).onGet(() => this.batteryLevel());
+    battery.getCharacteristic(this.Characteristic.StatusLowBattery).onGet(() =>
+      this.batteryLevel() < 20 ? this.Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW : this.Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL);
 
     const valve = this.connection.valve;
     const info = this.accessory.getService(this.Service.AccessoryInformation);
@@ -205,6 +231,33 @@ class FloLogicPlatform {
     const valve = this.connection?.valve;
     const flowState = Number(valve?.flowState);
     return Boolean(valve?.online) && [2, 4].includes(flowState);
+  }
+
+  currentFlow() {
+    const value = Number(this.connection?.valve?.currentFlow);
+    if (!Number.isFinite(value)) throw new Error('FloLogic flow rate is unavailable');
+    return value;
+  }
+
+  modeName() {
+    const mode = Number(this.connection?.valve?.mode);
+    if (mode === MODES.home) return 'Home';
+    if (mode === MODES.away) return 'Away';
+    if (mode === MODES.bypass) return 'Bypass';
+    if (mode === MODES.shutoff) return 'Shutoff';
+    if (mode === MODES.disabled) return 'Disabled';
+    if (this.isValveOpen(this.connection?.valve)) return 'Open';
+    return 'Alert';
+  }
+
+  hasLeakAlert() {
+    const mode = Number(this.connection?.valve?.mode);
+    return Number.isFinite(mode) && LEAK_FLAGS.some(flag => (mode & flag) !== 0);
+  }
+
+  batteryLevel() {
+    const value = Number(this.connection?.valve?.batteryLevel);
+    return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 100;
   }
 
   currentTemperature() {
@@ -243,6 +296,20 @@ class FloLogicPlatform {
     if (flow) {
       flow.updateCharacteristic(this.Characteristic.ContactSensorState,
         this.isFlowing() ? this.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED : this.Characteristic.ContactSensorState.CONTACT_DETECTED);
+    }
+    const currentFlow = Number(valve.currentFlow);
+    const flowCharacteristic = service.getCharacteristic(this.CurrentFlowCharacteristic);
+    if (Number.isFinite(currentFlow)) flowCharacteristic.updateValue(currentFlow);
+    service.getCharacteristic(this.ModeCharacteristic).updateValue(this.modeName());
+    const leak = this.accessory.getService(this.Service.LeakSensor);
+    if (leak) leak.updateCharacteristic(this.Characteristic.LeakDetected,
+      this.hasLeakAlert() ? this.Characteristic.LeakDetected.LEAK_DETECTED : this.Characteristic.LeakDetected.LEAK_NOT_DETECTED);
+    const battery = this.accessory.getService(this.Service.BatteryService);
+    if (battery) {
+      const level = this.batteryLevel();
+      battery.updateCharacteristic(this.Characteristic.BatteryLevel, level);
+      battery.updateCharacteristic(this.Characteristic.StatusLowBattery,
+        level < 20 ? this.Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW : this.Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL);
     }
   }
 
