@@ -155,6 +155,8 @@ class FloLogicPlatform {
     this.connection = null;
     this.accessory = null;
     this.pollTimer = null;
+    this.reconnectTimer = null;
+    this.reconnectDelay = 1000;
     api.on('didFinishLaunching', () => this.start().catch(error => this.log.error(`FloLogic startup failed: ${error.message}`)));
     api.on('shutdown', () => this.stop());
   }
@@ -165,9 +167,7 @@ class FloLogicPlatform {
   }
 
   async start() {
-    this.connection = new FloLogicConnection(this.log, this.config);
-    this.connection.onValve = valve => this.updateHomeKit(valve);
-    await this.connection.connect();
+    await this.connectCloud();
     const name = this.connection.valve?.valveFriendlyName || this.connection.valve?.combinedName || 'FloLogic Water Valve';
     const accessoryId = this.api.hap.uuid.generate(`flologic:${this.connection.valve?.id || name}`);
     const isNewAccessory = !this.accessory;
@@ -179,6 +179,8 @@ class FloLogicPlatform {
     service.getCharacteristic(this.Characteristic.Active).onSet(value => this.setActive(value));
     service.getCharacteristic(this.Characteristic.InUse).onGet(() => this.isFlowing());
     service.getCharacteristic(this.Characteristic.ValveType).updateValue(this.Characteristic.ValveType.GENERIC_VALVE);
+    service.addOptionalCharacteristic(this.CurrentFlowCharacteristic);
+    service.addOptionalCharacteristic(this.ModeCharacteristic);
     service.getCharacteristic(this.CurrentFlowCharacteristic).onGet(() => this.currentFlow());
     service.getCharacteristic(this.ModeCharacteristic).onGet(() => this.modeName());
 
@@ -217,7 +219,43 @@ class FloLogicPlatform {
     this.updateHomeKit(this.connection.valve);
     if (isNewAccessory) this.api.registerPlatformAccessories('homebridge-flologic', 'FloLogic', [this.accessory]);
     const interval = Math.max(15, Number(this.config.pollInterval || 60)) * 1000;
-    this.pollTimer = setInterval(() => this.connection.refresh().catch(error => this.log.warn(`FloLogic refresh failed: ${error.message}`)), interval);
+    this.pollTimer = setInterval(() => this.refreshCloudState(), interval);
+  }
+
+  async connectCloud() {
+    const connection = new FloLogicConnection(this.log, this.config);
+    connection.onValve = valve => this.updateHomeKit(valve);
+    await connection.connect();
+    this.connection = connection;
+    this.reconnectDelay = 1000;
+    this.updateHomeKit(connection.valve);
+  }
+
+  async refreshCloudState() {
+    try {
+      await this.connection.refresh();
+      this.reconnectDelay = 1000;
+    } catch (error) {
+      this.log.warn(`FloLogic refresh failed: ${error.message}`);
+      this.scheduleReconnect();
+    }
+  }
+
+  scheduleReconnect() {
+    if (this.reconnectTimer) return;
+    const delay = this.reconnectDelay;
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, 60000);
+    this.reconnectTimer = setTimeout(async () => {
+      this.reconnectTimer = null;
+      try {
+        if (this.connection) this.connection.close();
+        await this.connectCloud();
+        this.log.info('FloLogic cloud connection restored');
+      } catch (error) {
+        this.log.warn(`FloLogic reconnect failed: ${error.message}`);
+        this.scheduleReconnect();
+      }
+    }, delay);
   }
 
   isValveOpen(valve) {
@@ -313,7 +351,11 @@ class FloLogicPlatform {
     }
   }
 
-  stop() { if (this.pollTimer) clearInterval(this.pollTimer); if (this.connection) this.connection.close(); }
+  stop() {
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.connection) this.connection.close();
+  }
 }
 
 module.exports = api => api.registerPlatform('homebridge-flologic', 'FloLogic', FloLogicPlatform);
