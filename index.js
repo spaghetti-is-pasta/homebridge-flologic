@@ -177,6 +177,14 @@ class FloLogicPlatform {
     flow.getCharacteristic(this.Characteristic.ContactSensorState)
       .onGet(() => this.isFlowing() ? this.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED : this.Characteristic.ContactSensorState.CONTACT_DETECTED);
 
+    const valve = this.connection.valve;
+    const info = this.accessory.getService(this.Service.AccessoryInformation);
+    info.setCharacteristic(this.Characteristic.Manufacturer, 'FloLogic');
+    info.setCharacteristic(this.Characteristic.Model, valve.deviceTypeName || 'FloLogic Connect');
+    info.setCharacteristic(this.Characteristic.SerialNumber, String(valve.uuid || valve.macAddress || valve.id || 'unknown'));
+    info.setCharacteristic(this.Characteristic.FirmwareRevision,
+      String(valve.softwareVersionSemantic || valve.softwareVersion || valve.valveAndCpFirmwareVersionString || 'unknown'));
+
     // The first cloud response can arrive before the HomeKit services exist.
     // Apply the cached valve snapshot now so HomeKit does not remain in a
     // transitional “Starting…” state after a restart.
