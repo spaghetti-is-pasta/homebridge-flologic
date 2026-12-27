@@ -181,10 +181,10 @@ class FloLogicPlatform {
     service.getCharacteristic(this.Characteristic.Active).onSet(value => this.setActive(value));
     service.getCharacteristic(this.Characteristic.InUse).onGet(() => this.isFlowing());
     service.getCharacteristic(this.Characteristic.ValveType).updateValue(this.Characteristic.ValveType.GENERIC_VALVE);
-    service.addOptionalCharacteristic(this.CurrentFlowCharacteristic);
-    service.addOptionalCharacteristic(this.ModeCharacteristic);
-    this.flowCharacteristic = service.getCharacteristic(this.CurrentFlowCharacteristic);
-    this.modeCharacteristic = service.getCharacteristic(this.ModeCharacteristic);
+    this.flowCharacteristic = service.characteristics.find(characteristic => characteristic.UUID === this.CurrentFlowCharacteristic.UUID)
+      || service.addCharacteristic(this.CurrentFlowCharacteristic);
+    this.modeCharacteristic = service.characteristics.find(characteristic => characteristic.UUID === this.ModeCharacteristic.UUID)
+      || service.addCharacteristic(this.ModeCharacteristic);
     this.flowCharacteristic.onGet(() => this.currentFlow());
     this.modeCharacteristic.onGet(() => this.modeName());
 
