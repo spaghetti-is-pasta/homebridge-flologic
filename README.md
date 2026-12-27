@@ -4,7 +4,7 @@ Homebridge platform plugin for FloLogic Connect water valves.
 
 ## What it exposes
 
-- **Ridge Water** — a HomeKit Valve. `On` opens the valve (FloLogic Home mode); `Off` closes it (Shutoff mode).
+- **FloLogic Valve** — a HomeKit Valve, named from the valve’s FloLogic friendly name. `On` opens the valve (FloLogic Home mode); `Off` closes it (Shutoff mode).
 - **Temperature** — the valve’s water temperature, reported in °F.
 - **Water Flow** — a contact sensor that opens only when FloLogic reports active flow.
 - **Leak Alert** — a leak sensor for FloLogic leak conditions.
