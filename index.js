@@ -177,6 +177,10 @@ class FloLogicPlatform {
     flow.getCharacteristic(this.Characteristic.ContactSensorState)
       .onGet(() => this.isFlowing() ? this.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED : this.Characteristic.ContactSensorState.CONTACT_DETECTED);
 
+    // The first cloud response can arrive before the HomeKit services exist.
+    // Apply the cached valve snapshot now so HomeKit does not remain in a
+    // transitional “Starting…” state after a restart.
+    this.updateHomeKit(this.connection.valve);
     if (isNewAccessory) this.api.registerPlatformAccessories('homebridge-flologic', 'FloLogic', [this.accessory]);
     const interval = Math.max(15, Number(this.config.pollInterval || 60)) * 1000;
     this.pollTimer = setInterval(() => this.connection.refresh().catch(error => this.log.warn(`FloLogic refresh failed: ${error.message}`)), interval);
