@@ -61,9 +61,9 @@ class FloLogicConnection {
       this.ws.on('close', () => this.rejectAll(new Error('FloLogic SignalR connection closed')));
     });
     this.ws.send(JSON.stringify({ protocol: 'json', version: 1 }) + RECORD_SEPARATOR);
-    const loggedIn = this.waitFor('LoggedIn');
-    this.invoke('Login', this.email, this.password, this.deviceName, null);
-    const loginArgs = await withTimeout(loggedIn, 30000, 'FloLogic login timed out');
+    const loginArgs = await this.request('LoggedIn',
+      () => this.invoke('Login', this.email, this.password, this.deviceName, null),
+      30000, 'FloLogic login timed out');
     if (!loginArgs[0] || typeof loginArgs[0] !== 'object') throw new Error('FloLogic returned an invalid login response');
     this.user = loginArgs[0];
     this.relogToken = this.user.relogToken || this.relogToken;
@@ -91,11 +91,34 @@ class FloLogicConnection {
   }
 
   waitFor(target) {
-    return new Promise((resolve, reject) => {
+    let entry;
+    const promise = new Promise((resolve, reject) => {
       const list = this.waiters.get(target) || [];
-      list.push({ resolve, reject });
+      entry = { resolve, reject };
+      list.push(entry);
       this.waiters.set(target, list);
     });
+    promise.remove = () => {
+      const list = this.waiters.get(target);
+      const index = list?.indexOf(entry) ?? -1;
+      if (index >= 0) list.splice(index, 1);
+      if (list && !list.length) this.waiters.delete(target);
+    };
+    return promise;
+  }
+
+  async request(target, send, timeout, message) {
+    const waiter = this.waitFor(target);
+    // A synchronous send error can happen before the waiter is awaited. Keep
+    // its later rejection handled if the socket closes in that interval.
+    waiter.catch(() => {});
+    try {
+      send();
+      return await withTimeout(waiter, timeout, message);
+    } catch (error) {
+      waiter.remove();
+      throw error;
+    }
   }
 
   handleMessage(text) {
@@ -112,7 +135,10 @@ class FloLogicConnection {
         if (valve) this.updateValve(valve);
       }
       const list = this.waiters.get(frame.target);
-      if (list?.length) list.shift().resolve(args);
+      if (list?.length) {
+        list.shift().resolve(args);
+        if (!list.length) this.waiters.delete(frame.target);
+      }
     }
   }
 
@@ -122,18 +148,17 @@ class FloLogicConnection {
   }
 
   async refresh() {
-    const waiter = this.waitFor('ValveArraySent');
-    this.invoke('RefreshValveArray', this.user);
-    await withTimeout(waiter, 30000, 'FloLogic refresh timed out');
+    await this.request('ValveArraySent', () => this.invoke('RefreshValveArray', this.user),
+      30000, 'FloLogic refresh timed out');
     return this.valve;
   }
 
   async setMode(mode) {
     const command = { active: true, created: new Date().toISOString(), userId: this.user.id, valveId: this.valve.id, mode: MODES[mode] };
-    const waiter = this.waitFor('StateChangeResult');
-    this.invoke('RequestStateChange', this.user, this.valve, command);
     try {
-      await withTimeout(waiter, 10000, 'FloLogic state change acknowledgment timed out');
+      await this.request('StateChangeResult',
+        () => this.invoke('RequestStateChange', this.user, this.valve, command),
+        10000, 'FloLogic state change acknowledgment timed out');
     } catch (error) {
       this.log.warn(`FloLogic did not acknowledge the state change directly: ${error.message}`);
     }
@@ -150,7 +175,10 @@ class FloLogicConnection {
 }
 
 function withTimeout(promise, ms, message) {
-  return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(message)), ms))]);
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  })]).finally(() => clearTimeout(timer));
 }
 
 class FloLogicPlatform {
@@ -165,77 +193,114 @@ class FloLogicPlatform {
     this.pollTimer = null;
     this.reconnectTimer = null;
     this.reconnectDelay = 1000;
+    this.started = false;
+    this.starting = false;
+    this.stopped = false;
+    this.deviceIdentity = null;
+    this.BatteryService = this.Service.Battery || this.Service.BatteryService;
     api.on('shutdown', () => this.stop());
     if (typeof config?.email !== 'string' || !config.email.trim()
       || typeof config?.password !== 'string' || !config.password) {
       this.log.warn('FloLogic is not configured. Add your FloLogic email and password in the plugin settings.');
       return;
     }
-    api.on('didFinishLaunching', () => this.start().catch(error => this.log.error(`FloLogic startup failed: ${error.message}`)));
+    api.on('didFinishLaunching', () => this.start());
   }
 
   configureAccessory(accessory) {
     this.accessory = accessory;
+    const identity = accessory.context?.flologicDeviceIdentity;
+    if (identity && typeof identity.deviceCode === 'string' && typeof identity.deviceToken === 'string') {
+      this.deviceIdentity = { deviceCode: identity.deviceCode, deviceToken: identity.deviceToken };
+    }
     this.log.info(`Restored FloLogic accessory: ${accessory.displayName}`);
   }
 
   async start() {
-    await this.connectCloud();
-    const name = this.connection.valve?.valveFriendlyName || this.connection.valve?.combinedName || 'FloLogic Water Valve';
-    const accessoryId = this.api.hap.uuid.generate(`flologic:${this.connection.valve?.id || name}`);
-    const isNewAccessory = !this.accessory;
-    if (isNewAccessory) this.accessory = new this.api.platformAccessory(name, accessoryId);
-    this.accessory.displayName = name;
-    const service = this.accessory.getService(this.Service.Valve)
-      || this.accessory.addService(this.Service.Valve, name, 'flologic-valve');
-    service.getCharacteristic(this.Characteristic.Active).onGet(() => this.isOpen());
-    service.getCharacteristic(this.Characteristic.Active).onSet(value => this.setActive(value));
-    service.getCharacteristic(this.Characteristic.InUse).onGet(() => this.isFlowing());
-    service.getCharacteristic(this.Characteristic.ValveType).updateValue(this.Characteristic.ValveType.GENERIC_VALVE);
+    if (this.started || this.starting || this.stopped) return;
+    this.starting = true;
+    try {
+      if (!this.connection?.valve) await this.connectCloud();
+      const name = this.connection.valve?.valveFriendlyName || this.connection.valve?.combinedName || 'FloLogic Water Valve';
+      const accessoryId = this.api.hap.uuid.generate(`flologic:${this.connection.valve?.id || name}`);
+      const isNewAccessory = !this.accessory;
+      if (isNewAccessory) this.accessory = new this.api.platformAccessory(name, accessoryId);
+      this.accessory.context = this.accessory.context || {};
+      this.accessory.displayName = name;
+      const service = this.accessory.getService(this.Service.Valve)
+        || this.accessory.addService(this.Service.Valve, name, 'flologic-valve');
+      service.getCharacteristic(this.Characteristic.Active).onGet(() => this.isOpen());
+      service.getCharacteristic(this.Characteristic.Active).onSet(value => this.setActive(value));
+      service.getCharacteristic(this.Characteristic.InUse).onGet(() => this.isFlowing());
+      service.getCharacteristic(this.Characteristic.ValveType).updateValue(this.Characteristic.ValveType.GENERIC_VALVE);
 
-    const temperature = this.accessory.getService(this.Service.TemperatureSensor)
-      || this.accessory.addService(this.Service.TemperatureSensor, `${name} Temperature`, 'flologic-temperature');
-    temperature.getCharacteristic(this.Characteristic.CurrentTemperature)
-      .onGet(() => this.currentTemperature());
+      const temperature = this.accessory.getService(this.Service.TemperatureSensor)
+        || this.accessory.addService(this.Service.TemperatureSensor, `${name} Temperature`, 'flologic-temperature');
+      temperature.getCharacteristic(this.Characteristic.CurrentTemperature)
+        .onGet(() => this.currentTemperature());
 
-    const flow = this.accessory.getService(this.Service.ContactSensor)
-      || this.accessory.addService(this.Service.ContactSensor, `${name} Water Flow`, 'flologic-flow');
-    flow.getCharacteristic(this.Characteristic.ContactSensorState)
-      .onGet(() => this.isFlowing() ? this.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED : this.Characteristic.ContactSensorState.CONTACT_DETECTED);
+      const flow = this.accessory.getService(this.Service.ContactSensor)
+        || this.accessory.addService(this.Service.ContactSensor, `${name} Water Flow`, 'flologic-flow');
+      flow.getCharacteristic(this.Characteristic.ContactSensorState)
+        .onGet(() => this.isFlowing() ? this.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED : this.Characteristic.ContactSensorState.CONTACT_DETECTED);
 
-    const leak = this.accessory.getService(this.Service.LeakSensor)
-      || this.accessory.addService(this.Service.LeakSensor, `${name} Leak Alert`, 'flologic-leak');
-    leak.getCharacteristic(this.Characteristic.LeakDetected)
-      .onGet(() => this.hasLeakAlert() ? this.Characteristic.LeakDetected.LEAK_DETECTED : this.Characteristic.LeakDetected.LEAK_NOT_DETECTED);
+      const leak = this.accessory.getService(this.Service.LeakSensor)
+        || this.accessory.addService(this.Service.LeakSensor, `${name} Leak Alert`, 'flologic-leak');
+      leak.getCharacteristic(this.Characteristic.LeakDetected)
+        .onGet(() => this.hasLeakAlert() ? this.Characteristic.LeakDetected.LEAK_DETECTED : this.Characteristic.LeakDetected.LEAK_NOT_DETECTED);
 
-    const battery = this.accessory.getService(this.Service.BatteryService)
-      || this.accessory.addService(this.Service.BatteryService, `${name} Battery`, 'flologic-battery');
-    battery.getCharacteristic(this.Characteristic.BatteryLevel).onGet(() => this.batteryLevel());
-    battery.getCharacteristic(this.Characteristic.StatusLowBattery).onGet(() =>
-      this.batteryLevel() < 20 ? this.Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW : this.Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL);
+      const battery = this.accessory.getService(this.BatteryService)
+        || this.accessory.addService(this.BatteryService, `${name} Battery`, 'flologic-battery');
+      battery.getCharacteristic(this.Characteristic.BatteryLevel).onGet(() => this.batteryLevel());
+      battery.getCharacteristic(this.Characteristic.StatusLowBattery).onGet(() =>
+        this.batteryLevel() < 20 ? this.Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW : this.Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL);
 
-    const valve = this.connection.valve;
-    const info = this.accessory.getService(this.Service.AccessoryInformation);
-    info.setCharacteristic(this.Characteristic.Manufacturer, 'FloLogic');
-    info.setCharacteristic(this.Characteristic.Model, valve.deviceTypeName || 'FloLogic Connect');
-    info.setCharacteristic(this.Characteristic.SerialNumber, String(valve.uuid || valve.macAddress || valve.id || 'unknown'));
-    info.setCharacteristic(this.Characteristic.FirmwareRevision,
-      String(valve.softwareVersionSemantic || valve.softwareVersion || valve.valveAndCpFirmwareVersionString || 'unknown'));
+      const valve = this.connection.valve;
+      const info = this.accessory.getService(this.Service.AccessoryInformation);
+      info.setCharacteristic(this.Characteristic.Manufacturer, 'FloLogic');
+      info.setCharacteristic(this.Characteristic.Model, valve.deviceTypeName || 'FloLogic Connect');
+      info.setCharacteristic(this.Characteristic.SerialNumber, String(valve.uuid || valve.macAddress || valve.id || 'unknown'));
+      info.setCharacteristic(this.Characteristic.FirmwareRevision,
+        String(valve.softwareVersionSemantic || valve.softwareVersion || valve.valveAndCpFirmwareVersionString || 'unknown'));
 
-    // The first cloud response can arrive before the HomeKit services exist.
-    // Apply the cached valve snapshot now so HomeKit does not remain in a
-    // transitional “Starting…” state after a restart.
-    this.updateHomeKit(this.connection.valve);
-    if (isNewAccessory) this.api.registerPlatformAccessories('homebridge-flologic', 'FloLogic', [this.accessory]);
-    const interval = Math.max(15, Number(this.config.pollInterval || 60)) * 1000;
-    this.pollTimer = setInterval(() => this.refreshCloudState(), interval);
+      const previousIdentity = this.accessory.context?.flologicDeviceIdentity;
+      this.accessory.context.flologicDeviceIdentity = {
+        deviceCode: this.connection.deviceCode,
+        deviceToken: this.connection.deviceToken,
+      };
+      const identityChanged = previousIdentity?.deviceCode !== this.connection.deviceCode
+        || previousIdentity?.deviceToken !== this.connection.deviceToken;
+
+      // The first cloud response can arrive before the HomeKit services exist.
+      // Apply the cached valve snapshot now so HomeKit does not remain in a
+      // transitional “Starting…” state after a restart.
+      this.updateHomeKit(this.connection.valve);
+      if (isNewAccessory) this.api.registerPlatformAccessories('homebridge-flologic', 'FloLogic', [this.accessory]);
+      else if (identityChanged) this.api.updatePlatformAccessories([this.accessory]);
+      const interval = Math.max(15, Number(this.config.pollInterval || 60)) * 1000;
+      this.pollTimer = setInterval(() => this.refreshCloudState(), interval);
+      this.started = true;
+    } catch (error) {
+      this.log.error(`FloLogic startup failed: ${error.message}`);
+      this.scheduleReconnect();
+    } finally {
+      this.starting = false;
+    }
   }
 
   async connectCloud() {
-    const connection = new FloLogicConnection(this.log, this.config);
+    const connection = new FloLogicConnection(this.log, { ...this.config, ...(this.deviceIdentity || {}) });
+    this.deviceIdentity = { deviceCode: connection.deviceCode, deviceToken: connection.deviceToken };
     connection.onValve = valve => this.updateHomeKit(valve);
-    await connection.connect();
+    try {
+      await connection.connect();
+    } catch (error) {
+      connection.close();
+      connection.rejectAll(error);
+      throw error;
+    }
     this.connection = connection;
+    this.deviceIdentity = { deviceCode: connection.deviceCode, deviceToken: connection.deviceToken };
     this.reconnectDelay = 1000;
     this.updateHomeKit(connection.valve);
   }
@@ -251,12 +316,17 @@ class FloLogicPlatform {
   }
 
   scheduleReconnect() {
-    if (this.reconnectTimer) return;
+    if (this.stopped || this.reconnectTimer) return;
     const delay = this.reconnectDelay;
     this.reconnectDelay = Math.min(this.reconnectDelay * 2, 60000);
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
+      if (this.stopped) return;
       try {
+        if (!this.started) {
+          await this.start();
+          return;
+        }
         if (this.connection) this.connection.close();
         await this.connectCloud();
         this.log.info('FloLogic cloud connection restored');
@@ -348,7 +418,7 @@ class FloLogicPlatform {
     const leak = this.accessory.getService(this.Service.LeakSensor);
     if (leak) leak.updateCharacteristic(this.Characteristic.LeakDetected,
       this.hasLeakAlert() ? this.Characteristic.LeakDetected.LEAK_DETECTED : this.Characteristic.LeakDetected.LEAK_NOT_DETECTED);
-    const battery = this.accessory.getService(this.Service.BatteryService);
+    const battery = this.accessory.getService(this.BatteryService);
     if (battery) {
       const level = this.batteryLevel();
       battery.updateCharacteristic(this.Characteristic.BatteryLevel, level);
@@ -358,6 +428,7 @@ class FloLogicPlatform {
   }
 
   stop() {
+    this.stopped = true;
     if (this.pollTimer) clearInterval(this.pollTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.connection) this.connection.close();

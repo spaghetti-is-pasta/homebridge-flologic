@@ -6,7 +6,12 @@
     "properties": {
       "name": { "type": "string", "title": "Name", "default": "FloLogic" },
       "email": { "type": "string", "title": "FloLogic email" },
-      "password": { "type": "string", "title": "FloLogic password", "minLength": 1 },
+      "password": {
+        "type": "string",
+        "title": "FloLogic password",
+        "minLength": 1,
+        "x-schema-form": { "type": "password" }
+      },
       "hubUrl": { "type": "string", "default": "https://hub-cloudapps-prod.azurewebsites.net" },
       "deviceName": { "type": "string", "default": "Homebridge" },
       "pollInterval": { "type": "integer", "default": 60, "minimum": 15 }
