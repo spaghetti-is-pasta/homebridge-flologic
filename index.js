@@ -46,8 +46,18 @@ class FloLogicConnection {
     await new Promise((resolve, reject) => {
       this.ws = new WebSocket(wsUrl, { headers: this.headers() });
       this.ws.once('open', resolve);
-      this.ws.once('error', reject);
-      this.ws.on('message', data => this.handleMessage(data.toString()));
+      this.ws.on('error', error => {
+        this.log.warn(`FloLogic WebSocket error: ${error.message}`);
+        this.rejectAll(error);
+        reject(error);
+      });
+      this.ws.on('message', data => {
+        try {
+          this.handleMessage(data.toString());
+        } catch (error) {
+          this.log.warn(`FloLogic message handling failed: ${error.message}`);
+        }
+      });
       this.ws.on('close', () => this.rejectAll(new Error('FloLogic SignalR connection closed')));
     });
     this.ws.send(JSON.stringify({ protocol: 'json', version: 1 }) + RECORD_SEPARATOR);
@@ -155,8 +165,13 @@ class FloLogicPlatform {
     this.pollTimer = null;
     this.reconnectTimer = null;
     this.reconnectDelay = 1000;
-    api.on('didFinishLaunching', () => this.start().catch(error => this.log.error(`FloLogic startup failed: ${error.message}`)));
     api.on('shutdown', () => this.stop());
+    if (typeof config?.email !== 'string' || !config.email.trim()
+      || typeof config?.password !== 'string' || !config.password) {
+      this.log.warn('FloLogic is not configured. Add your FloLogic email and password in the plugin settings.');
+      return;
+    }
+    api.on('didFinishLaunching', () => this.start().catch(error => this.log.error(`FloLogic startup failed: ${error.message}`)));
   }
 
   configureAccessory(accessory) {
