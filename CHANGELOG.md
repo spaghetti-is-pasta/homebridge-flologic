@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.7
+
+- Report valve command failures to HomeKit and verify the requested state before confirming success.
+- Mark the leak sensor as faulted when FloLogic is unreachable or the valve is offline.
+- Back off reconnect attempts and close the previous connection before retrying.
+- Keep updates scoped to the configured valve when an account has multiple valves.
+
 ## 0.2.6
 
 - Support the battery service name used by Homebridge 2 while keeping older Homebridge compatibility.

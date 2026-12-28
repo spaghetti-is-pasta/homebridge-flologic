@@ -12,7 +12,7 @@ Homebridge platform plugin for FloLogic Connect water valves.
 
 The valve’s HomeKit `In Use` indicator follows actual water flow. An open but idle valve may appear as “Starting…” in Apple Home; the Water Flow sensor is the authoritative flow indicator.
 
-The plugin polls FloLogic periodically, applies pushed updates, and reconnects automatically after a cloud connection loss.
+The plugin polls FloLogic periodically, applies pushed updates, and reconnects automatically after a cloud connection loss. HomeKit reports the Leak Alert sensor as faulted while the valve or FloLogic connection is unavailable.
 
 ## Install
 
