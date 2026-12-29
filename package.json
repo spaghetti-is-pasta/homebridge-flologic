@@ -1,6 +1,6 @@
 {
   "name": "homebridge-flologic",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "Homebridge platform for FloLogic Connect valves",
   "main": "index.js",
   "files": [

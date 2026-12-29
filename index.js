@@ -263,12 +263,35 @@ class FloLogicPlatform {
 
   configureAccessory(accessory) {
     this.accessory = accessory;
+    this.attachControlHandlers(accessory);
     const identity = accessory.context?.flologicDeviceIdentity;
     if (identity && typeof identity.deviceCode === 'string' && typeof identity.deviceToken === 'string') {
       this.deviceIdentity = { deviceCode: identity.deviceCode, deviceToken: identity.deviceToken };
     }
     if (accessory.context?.flologicValveId != null) this.valveIdentity = String(accessory.context.flologicValveId);
     this.log.info(`Restored FloLogic accessory: ${accessory.displayName}`);
+  }
+
+  attachControlHandlers(accessory) {
+    const valve = accessory.getService(this.Service.Valve);
+    if (valve) {
+      valve.getCharacteristic(this.Characteristic.Active)
+        .onGet(() => this.isOpen())
+        .onSet(value => this.setActive(value));
+      valve.getCharacteristic(this.Characteristic.InUse).onGet(() => this.isFlowing());
+    }
+
+    const leak = accessory.getService(this.Service.LeakSensor);
+    if (leak) {
+      leak.getCharacteristic(this.Characteristic.LeakDetected).onGet(() => this.getLeakDetected());
+      leak.getCharacteristic(this.Characteristic.StatusFault).onGet(() => this.leakStatusFault());
+    }
+  }
+
+  serviceCommunicationFailure() {
+    return new this.api.hap.HapStatusError(
+      this.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+    );
   }
 
   async start() {
@@ -284,9 +307,6 @@ class FloLogicPlatform {
       this.accessory.displayName = name;
       const service = this.accessory.getService(this.Service.Valve)
         || this.accessory.addService(this.Service.Valve, name, 'flologic-valve');
-      service.getCharacteristic(this.Characteristic.Active).onGet(() => this.isOpen());
-      service.getCharacteristic(this.Characteristic.Active).onSet(value => this.setActive(value));
-      service.getCharacteristic(this.Characteristic.InUse).onGet(() => this.isFlowing());
       service.getCharacteristic(this.Characteristic.ValveType).updateValue(this.Characteristic.ValveType.GENERIC_VALVE);
 
       const temperature = this.accessory.getService(this.Service.TemperatureSensor)
@@ -301,9 +321,7 @@ class FloLogicPlatform {
 
       const leak = this.accessory.getService(this.Service.LeakSensor)
         || this.accessory.addService(this.Service.LeakSensor, `${name} Leak Alert`, 'flologic-leak');
-      leak.getCharacteristic(this.Characteristic.LeakDetected)
-        .onGet(() => this.getLeakDetected());
-      leak.getCharacteristic(this.Characteristic.StatusFault).onGet(() => this.leakStatusFault());
+      this.attachControlHandlers(this.accessory);
 
       const battery = this.accessory.getService(this.BatteryService)
         || this.accessory.addService(this.BatteryService, `${name} Battery`, 'flologic-battery');
@@ -423,7 +441,7 @@ class FloLogicPlatform {
   }
 
   isOpen() {
-    if (!this.isValveAvailable()) throw new Error('FloLogic valve is unavailable');
+    if (!this.isValveAvailable()) throw this.serviceCommunicationFailure();
     return this.isValveOpen(this.connection.valve) ? 1 : 0;
   }
 
@@ -449,14 +467,14 @@ class FloLogicPlatform {
     return 'Alert';
   }
 
-  hasLeakAlert() {
-    const mode = Number(this.connection?.valve?.mode);
+  hasLeakAlert(valve = this.connection?.valve) {
+    const mode = Number(valve?.mode);
     return Number.isFinite(mode) && LEAK_FLAGS.some(flag => (mode & flag) !== 0);
   }
 
-  getLeakDetected() {
-    if (!this.isValveAvailable()) throw new Error('FloLogic leak sensor is unavailable');
-    return this.hasLeakAlert()
+  getLeakDetected(valve = this.connection?.valve) {
+    if (!this.isValveAvailable(valve)) throw this.serviceCommunicationFailure();
+    return this.hasLeakAlert(valve)
       ? this.Characteristic.LeakDetected.LEAK_DETECTED
       : this.Characteristic.LeakDetected.LEAK_NOT_DETECTED;
   }
@@ -480,14 +498,15 @@ class FloLogicPlatform {
 
   async setActive(value) {
     const mode = Number(value) ? 'home' : 'shutoff';
-    if (!this.isValveAvailable()) throw new Error('FloLogic valve is unavailable');
+    if (!this.isValveAvailable()) throw this.serviceCommunicationFailure();
     try {
       const valve = await this.connection.setMode(mode);
       this.updateHomeKit(valve);
     } catch (error) {
+      this.log.warn(`FloLogic state change failed: ${error.message}`);
       this.updateHomeKit(this.connection?.valve);
       if (!this.connection?.isAvailable()) this.scheduleReconnect();
-      throw error;
+      throw this.serviceCommunicationFailure();
     }
   }
 
@@ -515,7 +534,7 @@ class FloLogicPlatform {
         this.isFlowing(valve) ? this.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED : this.Characteristic.ContactSensorState.CONTACT_DETECTED);
     }
     if (leak) leak.updateCharacteristic(this.Characteristic.LeakDetected,
-      this.hasLeakAlert() ? this.Characteristic.LeakDetected.LEAK_DETECTED : this.Characteristic.LeakDetected.LEAK_NOT_DETECTED);
+      this.hasLeakAlert(valve) ? this.Characteristic.LeakDetected.LEAK_DETECTED : this.Characteristic.LeakDetected.LEAK_NOT_DETECTED);
     const battery = this.accessory.getService(this.BatteryService);
     if (battery) {
       const level = this.batteryLevel();

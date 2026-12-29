@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.8
+
+- Register valve and leak sensor handlers as soon as a saved accessory is restored.
+- Return a HomeKit communication failure while the valve is offline during startup.
+- Use the current valve snapshot when updating leak state during reconnects.
+
 ## 0.2.7
 
 - Report valve command failures to HomeKit and verify the requested state before confirming success.
